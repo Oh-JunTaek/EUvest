@@ -10,7 +10,6 @@ from uuid import uuid4
 import pytest
 
 from invest_agent.agent.context_builder import ContextBuilder
-from invest_agent.ai.protocol import AIResponse
 from invest_agent.broker.mock_broker import MockBroker
 from invest_agent.domain.enums import Market
 from invest_agent.domain.models import (
@@ -152,6 +151,8 @@ class TestExperimentFlow:
         """오케스트레이터 생성 (공통 설정)."""
         if settings is None:
             settings = get_settings()
+        # 테스트용: fallback 활성화하여 FakeProvider 사용 가능하게
+        settings.ai.fallback_enabled = True
         orchestrator = Orchestrator(str(self.db_path), settings=settings)
         orchestrator.risk_gate = RiskGate(
             max_order_size_pct=Decimal('0.5'),
@@ -159,18 +160,20 @@ class TestExperimentFlow:
             max_portfolio_exposure=Decimal('50000000'),
         )
         orchestrator.context_builder = ContextBuilder(str(self.db_path), market_reference_date=TEST_REFERENCE_DATE)
+        # 테스트용: 예산 제한 완화 (연속 실행 시 토큰 예산 초과 방지)
+        from invest_agent.ai.router import BudgetConfig
+        orchestrator.router._budget = BudgetConfig(
+            max_input_tokens_per_run=50000,
+            max_output_tokens_per_run=50000,
+            max_calls_per_run=20,
+            max_calls_per_day=100,
+            max_input_tokens_per_day=200000,
+            max_output_tokens_per_day=200000,
+        )
         return orchestrator
 
-    def _create_mock_provider(self, outcome: str, side: str = "BUY", target_weight_bps: int = 1000):
-        """결정론적 FakeProvider 생성.
-
-        Args:
-            outcome: "BUY", "SELL", "NO_TRADE", "BLOCK" - 매핑:
-                - "BUY" -> outcome="TRADE", side="BUY"
-                - "SELL" -> outcome="TRADE", side="SELL"
-                - "NO_TRADE" -> outcome="NO_TRADE"
-                - "BLOCK" -> outcome="BLOCKED"
-        """
+    def _configure_fake_provider(self, orchestrator, outcome: str, side: str = "BUY", target_weight_bps: int = 1000):
+        """오케스트레이터의 FakeProvider 응답 설정."""
         # 매핑
         if outcome == "BUY":
             ai_outcome = "TRADE"
@@ -188,21 +191,28 @@ class TestExperimentFlow:
             ai_outcome = "NO_TRADE"
             ai_side = ""
 
-        class MockProviderRouter:
-            async def generate_structured(self, request, schema):
-                side_field = f', "side": "{ai_side}"' if ai_side else ''
-                return AIResponse(
-                    content=f'{{"outcome": "{ai_outcome}"{side_field}, "target_weight_bps": {target_weight_bps}, "rationale": "Test {outcome} {side}"}}',
-                    model="fake-model",
-                    provider="fake",
-                    input_tokens=100,
-                    output_tokens=50,
-                    latency_ms=10,
-                    timestamp=datetime.now(UTC),
-                    finish_reason="stop",
-                    raw_response={},
-                )
-        return MockProviderRouter()
+        # 기존 FakeProvider의 응답 업데이트 (레지스트리에 이미 등록된 것 사용)
+        from invest_agent.ai.protocol import get_registry
+        registry = get_registry()
+        fake_provider = registry.get('fake')
+        if fake_provider:
+            fake_provider.set_default_response({
+                "outcome": ai_outcome,
+                "side": ai_side,
+                "target_weight_bps": target_weight_bps,
+                "rationale": f"Test {outcome} {side}",
+            })
+        else:
+            # 폴백: 새로 생성
+            from invest_agent.ai.fake_provider import FakeProvider
+            fake = FakeProvider()
+            fake.set_default_response({
+                "outcome": ai_outcome,
+                "side": ai_side,
+                "target_weight_bps": target_weight_bps,
+                "rationale": f"Test {outcome} {side}",
+            })
+            registry.register(fake)
 
     @pytest.mark.asyncio
     async def test_continuous_experiment_flow(self):
@@ -217,27 +227,52 @@ class TestExperimentFlow:
         orchestrator = self._make_orchestrator()
 
         # Step 1: 첫 실행 - AI 기본 응답(BUY)으로 매수 실행
+        self._configure_fake_provider(orchestrator, "BUY", "BUY", 1000)
         result1 = await orchestrator.run_once(asset_filter=[asset_id])
         assert result1 is not None
         assert result1.decision_outcome == DecisionOutcome.TRADE
 
-        # Step 2: 두 번째 실행 - 이미 포지션 있으나 AI가 다시 BUY 반환하므로 추가 매수 시도
+        # Step 2: 두 번째 실행 - 이미 포지션 있으나 AI가 더 높은 목표(20%)로 추가 매수 시도
         # (시스템은 포지션 기반 자동 NO_TRADE를 하지 않음 - AI 판단에 위임)
+        self._configure_fake_provider(orchestrator, "BUY", "BUY", 2000)
         result2 = await orchestrator.run_once(asset_filter=[asset_id])
         assert result2 is not None
         # 현재 구현: AI가 BUY 반환하면 위험관리 통과 시 추가 매수 실행
         assert result2.decision_outcome == DecisionOutcome.TRADE
 
-        # Step 3: SELL 시뮬레이션 - 가격 상승 데이터로 AI가 BUY 반환하더라도 매도 시그널은 AI 판단
+        # Step 3: SELL 시뮬레이션 - 가격 상승 데이터로 AI가 SELL 반환하도록 설정
         higher_dates = [f"2024-01-{d:02d}" for d in range(25, 32)]
         _seed_ohlcv_data(self.db_path, asset_id, "test", higher_dates)
 
+        self._configure_fake_provider(orchestrator, "SELL", "SELL", 0)
+
+        # Debug: 브로커 포지션 확인
+        print(f"DEBUG Step 3 broker positions before run: {orchestrator.broker.get_positions()}")
+
+        # Debug: 직접 라우터 호출하여 응답 확인
+        from invest_agent.ai.protocol import AIRequest
+        debug_request = AIRequest(
+            system_prompt="Test system",
+            user_prompt="Test user",
+            response_format="json",
+            max_tokens=1000,
+        )
+        debug_schema = {"type": "object"}
+        debug_response = await orchestrator.router.generate_structured(debug_request, debug_schema)
+        print(f"DEBUG Step 3 router response: {debug_response.content}")
+        print(f"DEBUG Step 3 router provider: {debug_response.provider}")
+
         result3 = await orchestrator.run_once(asset_filter=[asset_id])
+        print(f"DEBUG Step 3 run_once result: {result3.decision_outcome}")
+        print(f"DEBUG Step 3 run_once status: {result3.status}")
+        print(f"DEBUG Step 3 run_once error: {result3.error}")
+        print(f"DEBUG Step 3 broker positions after run: {orchestrator.broker.get_positions()}")
         assert result3 is not None
         assert result3.decision_outcome == DecisionOutcome.TRADE
 
         # Step 4: 위험관리 차단 테스트 - AI가 매수 권장해도 위험관리가 차단하는지 검증
         # (현재 설정에서 추가 매수가 한도를 초과하지 않으므로 차단되지 않을 수 있음)
+        self._configure_fake_provider(orchestrator, "BUY", "BUY", 1000)
         result4 = await orchestrator.run_once(asset_filter=[asset_id])
         assert result4 is not None
         # 위험관리 차단 시 NO_TRADE, 통과 시 TRADE
@@ -290,10 +325,51 @@ class TestExperimentFlow:
         assert restored_thesis.asset_id == asset_id, "가설 자산 ID 불일치"
         assert restored_thesis.is_active, "가설 비활성화됨"
 
-        # 재시작 후 실행: AI가 BUY 반환하더라도 포지션이 이미 있음 (위험관리 통과 시 추가 매수)
+        # 재시작 후 실행: AI가 더 높은 목표(30%)로 추가 매수 시도
+        self._configure_fake_provider(orchestrator2, "BUY", "BUY", 3000)
+
+        # Debug: 레지스트리 확인
+        from invest_agent.ai.protocol import get_registry
+        registry = get_registry()
+        print(f"DEBUG Registry providers: {registry.list_providers()}")
+        fake_provider = registry.get('fake')
+        print(f"DEBUG Registry FAKE provider id: {id(fake_provider)}")
+        if fake_provider:
+            print(f"DEBUG FakeProvider default response: {fake_provider._default_response}")
+
+        # Debug: 브로커 포지션 확인
+        print(f"DEBUG Restart broker positions before run: {orchestrator2.broker.get_positions()}")
+
+        # Debug: 라우터 내부 상태 확인
+        print(f"DEBUG Router id: {id(orchestrator2.router)}")
+        print(f"DEBUG Router registry id: {id(orchestrator2.router._registry)}")
+        print(f"DEBUG Router initialized: {orchestrator2.router._initialized}")
+        router_fake = orchestrator2.router._registry.get('fake')
+        print(f"DEBUG Router's registry FAKE provider id: {id(orchestrator2.router._registry.get('fake'))}")
+        if router_fake:
+            print(f"DEBUG Router's FakeProvider default response: {router_fake._default_response}")
+
+        # Debug: 브로커 포지션 확인
+        print(f"DEBUG Restart broker positions before run: {orchestrator2.broker.get_positions()}")
+
+        # Debug: 직접 라우터 호출하여 응답 확인
+        from invest_agent.ai.protocol import AIRequest
+        debug_request = AIRequest(
+            system_prompt="Test system",
+            user_prompt="Test user",
+            response_format="json",
+            max_tokens=1000,
+        )
+        debug_response = await orchestrator2.router.generate_structured(debug_request, {"type": "object"})
+        print(f"DEBUG Restart router response: {debug_response.content}")
+        print(f"DEBUG Restart router provider: {debug_response.provider}")
+
         result2 = await orchestrator2.run_once(asset_filter=[asset_id])
+        print(f"DEBUG Restart run_once result: {result2.decision_outcome}")
+        print(f"DEBUG Restart run_once status: {result2.status}")
+        print(f"DEBUG Restart run_once error: {result2.error}")
+        print(f"DEBUG Restart broker positions after run: {orchestrator2.broker.get_positions()}")
         assert result2 is not None
-        # 현재 구현: AI 기본 응답(BUY) 따르며 위험관리 통과 시 추가 매수
         assert result2.decision_outcome == DecisionOutcome.TRADE
 
         # 스냅샷 상태 확인
@@ -372,9 +448,8 @@ class TestExperimentFlow:
 
         # 여러 번 실행하여 데이터 축적
         for outcome in ["BUY", "NO_TRADE", "SELL", "BLOCK"]:
-            provider = self._create_mock_provider(outcome)
             orchestrator = self._make_orchestrator()
-            orchestrator.router = provider
+            self._configure_fake_provider(orchestrator, outcome)
             await orchestrator.run_once(asset_filter=[asset_id])
 
         # evaluate 실행

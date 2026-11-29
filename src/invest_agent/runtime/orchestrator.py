@@ -76,7 +76,8 @@ class Orchestrator:
         self.context_builder = ContextBuilder(self.db_path)
         self.thesis_manager = ThesisManager(self.db_path)
         self.order_engine = create_order_engine()
-        self.router = ProviderRouter()
+        # 라우터는 설정의 fallback_enabled를 따름
+        self.router = ProviderRouter(fallback_enabled=self.settings.ai.fallback_enabled)
         self.lock = ExecutionLock(self.db_path)
         self.status_tracker = RunStatusTracker(self.db_path)
 
@@ -238,13 +239,23 @@ class Orchestrator:
         from invest_agent.domain.models import EquitySnapshot
 
         balance = self.broker.get_balance()
+        # 브로커에서 현재 포지션 조회하여 스냅샷에 반영
+        positions = {}
+        for pos in self.broker.get_positions():
+            positions[pos.asset_id] = {
+                "quantity": str(pos.quantity),
+                "avg_price": str(pos.avg_price),
+                "current_price": str(pos.current_price),
+                "currency": pos.currency,
+            }
+
         snapshot = EquitySnapshot(
             id=uuid4(),
             run_id=run.id,
             timestamp=datetime.now(UTC),
             total_equity=balance.total_equity,
             cash_balance=balance.available_cash,
-            positions={},
+            positions=positions,
             unrealized_pnl=Decimal("0"),
             realized_pnl=Decimal("0"),
             metadata={},
@@ -301,11 +312,10 @@ class Orchestrator:
 
         # AI 라우터를 통해 구조화된 결정 요청
         from invest_agent.ai.protocol import AIRequest
-        from invest_agent.ai.router import ProviderRouter
         from invest_agent.domain.enums import OrderSide
         from invest_agent.domain.models import Decision, DecisionOutcome
 
-        router = ProviderRouter()
+        router = self.router
 
         decision_schema = {
             "type": "object",
@@ -435,7 +445,17 @@ Previous decisions are for reference only and do not imply commitment. Changing 
             max_tokens=1000,
         )
 
-        response = await router.generate_structured(request, decision_schema)
+        # AI 호출 - fallback 비활성화 시 오류 발생 시 NO_TRADE 반환
+        try:
+            response = await router.generate_structured(request, decision_schema)
+        except RuntimeError as e:
+            # fallback 비활성화 시 모든 프로바이더 실패하면 NO_TRADE
+            if not self.settings.ai.fallback_enabled:
+                return await self._create_no_trade_decision(
+                    thesis, run,
+                    f"AI provider failed (fallback disabled): {e}"
+                )
+            raise
 
         # 응답 파싱
         import json
@@ -447,6 +467,20 @@ Previous decisions are for reference only and do not imply commitment. Changing 
         outcome = DecisionOutcome(proposal.get("outcome", "NO_TRADE"))
         side = OrderSide(proposal["side"]) if "side" in proposal and proposal["side"] else None
 
+        # 현재 포지션 가중치 계산 (basis points)
+        current_weight_bps = 0
+        if envelope.latest_snapshot:
+            for asset_id_key, pos in envelope.latest_snapshot.positions.items():
+                if asset_id_key == thesis.asset_id:
+                    try:
+                        position_qty = Decimal(pos.get('quantity', '0'))
+                        current_price = Decimal(pos.get('current_price', '0'))
+                        position_value = position_qty * current_price
+                        if envelope.latest_snapshot.total_equity > 0:
+                            current_weight_bps = int((position_value / envelope.latest_snapshot.total_equity * Decimal('10000')).quantize(Decimal('1')))
+                    except (ValueError, KeyError, TypeError):
+                        pass
+
         decision = Decision(
             id=uuid4(),
             thesis_id=thesis.thesis_id,
@@ -454,7 +488,7 @@ Previous decisions are for reference only and do not imply commitment. Changing 
             outcome=outcome,
             side=side,
             target_weight_bps=proposal.get("target_weight_bps"),
-            current_weight_bps=proposal.get("current_weight_bps"),
+            current_weight_bps=current_weight_bps,
             rationale=proposal.get("rationale", "AI decision"),
             evidence_ids=proposal.get("evidence_ids", []),
             model_provider=response.provider.value,
@@ -547,8 +581,8 @@ Previous decisions are for reference only and do not imply commitment. Changing 
         sizing_result = calculate_target_quantity(sizing_params)
 
         position_qty = 0
-        for pos in snapshot.positions.values():
-            if pos.get('asset_id') == thesis.asset_id or thesis.asset_id in pos:
+        for asset_id, pos in snapshot.positions.items():
+            if asset_id == thesis.asset_id:
                 position_qty = int(pos.get('quantity', 0))
                 break
 

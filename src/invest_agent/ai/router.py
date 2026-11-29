@@ -129,8 +129,9 @@ class SecretFilter:
         return result
 
 class ProviderRouter:
-    def __init__(self, budget: BudgetConfig | None = None):
+    def __init__(self, budget: BudgetConfig | None = None, fallback_enabled: bool = False):
         self._budget = budget or BudgetConfig()
+        self._fallback_enabled = fallback_enabled
         self._usage = UsageTracker()
         self._registry = get_registry()
         self._initialized = False
@@ -141,6 +142,9 @@ class ProviderRouter:
 
         settings = get_settings()
         ai_config = settings.ai
+
+        # fallback_enabled 설정 가져오기
+        self._fallback_enabled = ai_config.fallback_enabled
 
         primary = self._map_provider(ai_config.provider)
 
@@ -160,8 +164,11 @@ class ProviderRouter:
             )
             self._registry.register(provider)
 
-        fake = FakeProvider()
-        self._registry.register(fake)
+        # fallback이 활성화된 경우에만 FakeProvider 등록 (이미 등록된 경우 덮어쓰지 않음)
+        if self._fallback_enabled:
+            if self._registry.get(LLMProvider.FAKE) is None:
+                fake = FakeProvider()
+                self._registry.register(fake)
 
         self._initialized = True
 

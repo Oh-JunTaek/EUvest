@@ -1,4 +1,4 @@
-"""AI Provider 라우터 - 폴백, 예산 관리, 시크릿 차단."""
+"""AI Provider 라우터 - 엄격한 공급자 선택, 예산 관리, 시크릿 차단."""
 
 from __future__ import annotations
 
@@ -129,12 +129,21 @@ class SecretFilter:
         return result
 
 class ProviderRouter:
+    """엄격한 공급자 선택 정책을 적용하는 AI Provider 라우터.
+
+    - 설정된 공급자(primary)만 호출
+    - fallback_enabled=False면 다른 공급자 시도 안 함
+    - 전역 레지스트리의 다른 공급자 무시
+    - 실패 시 예외 발생(Orchestrator가 NO_TRADE로 처리)
+    """
+
     def __init__(self, budget: BudgetConfig | None = None, fallback_enabled: bool = False):
         self._budget = budget or BudgetConfig()
         self._fallback_enabled = fallback_enabled
         self._usage = UsageTracker()
         self._registry = get_registry()
         self._initialized = False
+        self._primary_provider_type: LLMProvider | None = None
 
     def _init_providers(self) -> None:
         if self._initialized:
@@ -146,7 +155,9 @@ class ProviderRouter:
         # fallback_enabled 설정 가져오기
         self._fallback_enabled = ai_config.fallback_enabled
 
+        # 설정된 주 공급자 결정
         primary = self._map_provider(ai_config.provider)
+        self._primary_provider_type = primary
 
         if primary == LLMProvider.OPENAI_COMPATIBLE:
             if ai_config.endpoint and ai_config.api_key:
@@ -181,20 +192,12 @@ class ProviderRouter:
         }
         return mapping.get(provider, LLMProvider.FAKE)
 
-    def _map_provider(self, provider: SettingsLLMProvider) -> LLMProvider:
-        mapping = {
-            SettingsLLMProvider.FAKE: LLMProvider.FAKE,
-            SettingsLLMProvider.OPENAI_COMPATIBLE: LLMProvider.OPENAI_COMPATIBLE,
-            SettingsLLMProvider.OLLAMA: LLMProvider.OLLAMA,
-            SettingsLLMProvider.NVIDIA: LLMProvider.OPENAI_COMPATIBLE,
-        }
-        return mapping.get(provider, LLMProvider.FAKE)
-
     async def generate(
         self,
         request: AIRequest,
         preferred_provider: LLMProvider | None = None,
     ) -> AIResponse:
+        """단일 생성 요청 - 설정된 공급자만 사용."""
         self._init_providers()
 
         est_input = self._estimate_tokens(request.system_prompt + request.user_prompt)
@@ -204,6 +207,41 @@ class ProviderRouter:
         if not ok:
             raise RuntimeError(f'Budget exceeded: {msg}')
 
+        # 사용할 공급자 결정: preferred_provider > 설정된 primary
+        provider_type = preferred_provider or self._primary_provider_type
+
+        # fallback 비활성화면 지정된 공급자만 시도
+        if not self._fallback_enabled and provider_type is not None:
+            provider = self._registry.get(provider_type)
+            if provider is None:
+                raise RuntimeError(f'Configured provider not available: {provider_type}')
+
+            try:
+                if not await provider.health_check():
+                    raise RuntimeError(f'Provider health check failed: {provider_type}')
+
+                response = await provider.generate(request)
+
+                # 시크릿 필터링
+                filtered_content = SecretFilter.filter(response.content)
+                filtered_raw = SecretFilter.filter_dict(response.raw_response) if response.raw_response else None
+                return AIResponse(
+                    content=filtered_content,
+                    model=response.model,
+                    provider=response.provider,
+                    input_tokens=response.input_tokens,
+                    output_tokens=response.output_tokens,
+                    latency_ms=response.latency_ms,
+                    timestamp=response.timestamp,
+                    finish_reason=response.finish_reason,
+                    raw_response=filtered_raw,
+                )
+
+            except Exception as e:
+                # fallback 비활성화면 즉시 실패
+                raise RuntimeError(f'Primary provider failed: {provider_type}: {e}')
+
+        # fallback 활성화된 경우: 기존 폴백 로직 사용
         providers_to_try = []
         if preferred_provider:
             providers_to_try.append(preferred_provider)
@@ -221,7 +259,6 @@ class ProviderRouter:
 
                 response = await provider.generate(request)
 
-                # Create new response with filtered content (AIResponse is frozen)
                 filtered_content = SecretFilter.filter(response.content)
                 filtered_raw = SecretFilter.filter_dict(response.raw_response) if response.raw_response else None
                 return AIResponse(
@@ -248,6 +285,7 @@ class ProviderRouter:
         schema: dict,
         preferred_provider: LLMProvider | None = None,
     ) -> AIResponse:
+        """구조화된 출력(JSON 스키마 준수) - 설정된 공급자만 사용."""
         self._init_providers()
 
         est_input = self._estimate_tokens(request.system_prompt + request.user_prompt)
@@ -257,6 +295,39 @@ class ProviderRouter:
         if not ok:
             raise RuntimeError(f'Budget exceeded: {msg}')
 
+        # 사용할 공급자 결정
+        provider_type = preferred_provider or self._primary_provider_type
+
+        # fallback 비활성화면 지정된 공급자만 시도
+        if not self._fallback_enabled and provider_type is not None:
+            provider = self._registry.get(provider_type)
+            if provider is None:
+                raise RuntimeError(f'Configured provider not available: {provider_type}')
+
+            try:
+                if not await provider.health_check():
+                    raise RuntimeError(f'Provider health check failed: {provider_type}')
+
+                response = await provider.generate_structured(request, schema)
+
+                filtered_content = SecretFilter.filter(response.content)
+                filtered_raw = SecretFilter.filter_dict(response.raw_response) if response.raw_response else None
+                return AIResponse(
+                    content=filtered_content,
+                    model=response.model,
+                    provider=response.provider,
+                    input_tokens=response.input_tokens,
+                    output_tokens=response.output_tokens,
+                    latency_ms=response.latency_ms,
+                    timestamp=response.timestamp,
+                    finish_reason=response.finish_reason,
+                    raw_response=filtered_raw,
+                )
+
+            except Exception as e:
+                raise RuntimeError(f'Primary provider failed: {provider_type}: {e}')
+
+        # fallback 활성화된 경우: 기존 폴백 로직 사용
         providers_to_try = []
         if preferred_provider:
             providers_to_try.append(preferred_provider)
@@ -274,7 +345,6 @@ class ProviderRouter:
 
                 response = await provider.generate_structured(request, schema)
 
-                # Create new response with filtered content (AIResponse is frozen)
                 filtered_content = SecretFilter.filter(response.content)
                 filtered_raw = SecretFilter.filter_dict(response.raw_response) if response.raw_response else None
                 return AIResponse(

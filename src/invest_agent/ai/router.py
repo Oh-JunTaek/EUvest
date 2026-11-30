@@ -172,6 +172,8 @@ class ProviderRouter:
         elif primary == LLMProvider.OLLAMA:
             provider = OllamaProvider(
                 model=ai_config.model,
+                base_url=ai_config.endpoint or "http://localhost:11434",
+                timeout=float(ai_config.timeout_seconds),
             )
             self._registry.register(provider)
 

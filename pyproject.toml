@@ -52,6 +52,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-q --tb=short"
+asyncio_mode = "auto"
 markers = [
     "integration_network: marks tests that require network access (run with pytest -m integration_network)",
 ]

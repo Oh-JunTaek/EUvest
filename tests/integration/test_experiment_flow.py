@@ -25,7 +25,7 @@ from invest_agent.leaderboard import build_leaderboard
 from invest_agent.market.market_data import OHLCV
 from invest_agent.reporting.daily import format_daily_report_markdown, generate_daily_report
 from invest_agent.runtime.orchestrator import Orchestrator
-from invest_agent.settings import get_settings
+from invest_agent.settings import LLMProvider, get_settings
 from invest_agent.storage.repositories import (
     AgentRunRepository,
     EquitySnapshotRepository,
@@ -151,7 +151,8 @@ class TestExperimentFlow:
         """오케스트레이터 생성 (공통 설정)."""
         if settings is None:
             settings = get_settings()
-        # 테스트용: fallback 활성화하여 FakeProvider 사용 가능하게
+        # 테스트용: provider를 fake로, fallback 활성화하여 FakeProvider 사용 가능하게
+        settings.ai.provider = LLMProvider.FAKE
         settings.ai.fallback_enabled = True
         orchestrator = Orchestrator(str(self.db_path), settings=settings)
         orchestrator.risk_gate = RiskGate(

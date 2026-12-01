@@ -68,6 +68,7 @@ class OllamaProvider(AIProvider):
             "prompt": prompt,
             "temperature": request.temperature,
             "num_predict": min(request.max_tokens, self._capabilities.max_output_tokens),
+            "stream": False,
         }
 
         if request.response_format == "json" or structured:

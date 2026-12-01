@@ -209,8 +209,8 @@ class ProviderRouter:
         if not ok:
             raise RuntimeError(f'Budget exceeded: {msg}')
 
-        # 사용할 공급자 결정: preferred_provider > 설정된 primary
-        provider_type = preferred_provider or self._primary_provider_type
+        # 사용할 공급자 결정: 설정된 primary만 사용 (preferred_provider 무시 when fallback disabled)
+        provider_type = self._primary_provider_type
 
         # fallback 비활성화면 지정된 공급자만 시도
         if not self._fallback_enabled and provider_type is not None:
@@ -243,7 +243,8 @@ class ProviderRouter:
                 # fallback 비활성화면 즉시 실패
                 raise RuntimeError(f'Primary provider failed: {provider_type}: {e}')
 
-        # fallback 활성화된 경우: 기존 폴백 로직 사용
+        # fallback 활성화된 경우: 기존 폴백 로직 사용 (preferred_provider 고려)
+        provider_type = preferred_provider or self._primary_provider_type
         providers_to_try = []
         if preferred_provider:
             providers_to_try.append(preferred_provider)
@@ -297,8 +298,8 @@ class ProviderRouter:
         if not ok:
             raise RuntimeError(f'Budget exceeded: {msg}')
 
-        # 사용할 공급자 결정
-        provider_type = preferred_provider or self._primary_provider_type
+        # 사용할 공급자 결정: 설정된 primary만 사용 (preferred_provider 무시 when fallback disabled)
+        provider_type = self._primary_provider_type
 
         # fallback 비활성화면 지정된 공급자만 시도
         if not self._fallback_enabled and provider_type is not None:
@@ -329,7 +330,8 @@ class ProviderRouter:
             except Exception as e:
                 raise RuntimeError(f'Primary provider failed: {provider_type}: {e}')
 
-        # fallback 활성화된 경우: 기존 폴백 로직 사용
+        # fallback 활성화된 경우: 기존 폴백 로직 사용 (preferred_provider 고려)
+        provider_type = preferred_provider or self._primary_provider_type
         providers_to_try = []
         if preferred_provider:
             providers_to_try.append(preferred_provider)

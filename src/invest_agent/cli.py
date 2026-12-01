@@ -616,9 +616,8 @@ def run_once(
         console.print("[green]실행 완료[/green]")
         console.print(f"상태: {result.status.value}")
         console.print(f"소요 시간: {result.duration_seconds:.1f}초")
-        console.print(f"판단 수: {len(result.decisions)}")
-        if result.orders:
-            console.print(f"주문 수: {len(result.orders)}")
+        console.print(f"주문 생성: {result.orders_created}개")
+        console.print(f"주문 체결: {result.orders_filled}개")
         if result.error:
             console.print(f"[yellow]경고: {result.error}[/yellow]")
     except RuntimeError as e:

@@ -53,6 +53,13 @@ class RunOnceResult:
     started_at: datetime = None
     completed_at: datetime = None
 
+    @property
+    def duration_seconds(self) -> float:
+        """실행 소요 시간(초)."""
+        if self.started_at and self.completed_at:
+            return (self.completed_at - self.started_at).total_seconds()
+        return 0.0
+
 
 class Orchestrator:
     """run-once 실행 오케스트레이터."""

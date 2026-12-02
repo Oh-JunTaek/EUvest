@@ -572,24 +572,38 @@ def run_once(
         "-c",
         help="설정 파일 경로",
     ),
+    initial_cash: str | None = typer.Option(
+        None,
+        "--initial-cash",
+        help="초기 가상 자본 (KRW, 기본값: 설정 파일 또는 100000)",
+    ),
 ) -> None:
-    """AI 에이전트 1회 실행 (자동 투자 종합 파이프라인)."""
+    """AI 에이전트 1회 실행 (자동 투자 종합 파이프라인).
+
+    OFFLINE_SIM 모드에서만 주문 실행이 허용됩니다.
+    다른 모드는 판단만 수행하고 주문은 실행하지 않습니다.
+    """
     if not Path(db_path).exists():
         console.print(f"[red]DB 파일이 없습니다: {db_path}[/red]")
         raise typer.Exit(1)
 
     import asyncio
 
+    from invest_agent.domain.enums import ExecutionMode
     from invest_agent.runtime.orchestrator import create_orchestrator
     from invest_agent.settings import load_settings
 
-    settings = load_settings(config) if config else None
-    from invest_agent.domain.enums import ExecutionMode
     try:
         exec_mode = ExecutionMode(mode.upper().replace("-", "_"))
     except ValueError:
         console.print(f"[red]Invalid mode: {mode}[/red]")
         console.print(f"Valid modes: {[m.value for m in ExecutionMode]}")
+        raise typer.Exit(1)
+
+    # OFFLINE_SIM 이외의 모드에서 강제 실행 차단
+    if exec_mode != ExecutionMode.OFFLINE_SIM:
+        console.print(f"[red]주문 실행은 OFFLINE_SIM 모드에서만 허용됩니다 (현재: {exec_mode.value})[/red]")
+        console.print("[dim]--mode offline-sim을 사용하거나 판단만 수행하려면 run-once --mode offline-sim으로 실행하세요.[/dim]")
         raise typer.Exit(1)
 
     asset_filter_list = None
@@ -600,11 +614,33 @@ def run_once(
     from invest_agent.storage.schema import ensure_db
     ensure_db(db_path)
 
-    orchestrator = create_orchestrator(db_path, settings) if settings else create_orchestrator(db_path)
+    settings = load_settings(config) if config else None
+
+    # CLI에서 지정한 초기 자본이 있으면 설정 오버라이드
+    if initial_cash:
+        if settings is None:
+            settings = load_settings(config) if config else None
+            if settings is None:
+                # 기본 설정 생성
+                from invest_agent.settings import get_settings
+                settings = get_settings()
+        try:
+            cash_amount = Decimal(initial_cash)
+            if cash_amount <= 0:
+                raise ValueError
+            # MockBroker 초기 자본 설정은 Orchestrator 생성 시 반영
+            console.print(f"[cyan]초기 가상 자본 설정: {cash_amount:,.0f} KRW[/cyan]")
+        except Exception:
+            console.print(f"[red]잘못된 초기 자본 값: {initial_cash}[/red]")
+            raise typer.Exit(1)
+
+    orchestrator = create_orchestrator(db_path, settings, initial_cash=Decimal(initial_cash) if initial_cash else None) if settings else create_orchestrator(db_path, initial_cash=Decimal(initial_cash) if initial_cash else None)
 
     console.print("[bold cyan]AI 에이전트 1회 실행[/bold cyan]")
     console.print(f"DB: {db_path}")
     console.print(f"실행 모드: {exec_mode.value}")
+    if initial_cash:
+        console.print(f"초기 자본: {Decimal(initial_cash):,.0f} KRW")
     console.print()
 
     try:
@@ -613,20 +649,47 @@ def run_once(
             force=force,
         ))
 
-        console.print("[green]실행 완료[/green]")
-        console.print(f"상태: {result.status.value}")
+        # 상태별 출력 및 종료 코드 설정
+        exit_code = 0
+        status_str = result.status.value
+
+        if result.status.value == "COMPLETED":
+            if result.decision_outcome.value == "TRADE":
+                console.print("[green]실행 완료: 주문 실행됨[/green]")
+            elif result.decision_outcome.value == "NO_TRADE":
+                console.print("[green]실행 완료: NO_TRADE (투자 판단 없음)[/green]")
+            elif result.decision_outcome.value == "BLOCKED":
+                console.print("[yellow]실행 완료: BLOCKED (리스크 차단)[/yellow]")
+            else:
+                console.print(f"[green]실행 완료: {result.decision_outcome.value}[/green]")
+        elif result.status.value == "SKIPPED_ALREADY_RUNNING":
+            console.print("[yellow]건너뜀: 이미 실행 중인 작업이 있음[/yellow]")
+            exit_code = 2
+        elif result.status.value == "RECOVERY_REQUIRED":
+            console.print("[red]복구 필요: 시스템 오류 발생[/red]")
+            exit_code = 3
+        elif result.status.value in ("ERROR", "FAILED"):
+            console.print("[red]실패: 실행 중 오류 발생[/red]")
+            exit_code = 4
+        else:
+            console.print(f"[blue]상태: {status_str}[/blue]")
+
         console.print(f"소요 시간: {result.duration_seconds:.1f}초")
         console.print(f"주문 생성: {result.orders_created}개")
         console.print(f"주문 체결: {result.orders_filled}개")
         if result.error:
-            console.print(f"[yellow]경고: {result.error}[/yellow]")
+            console.print(f"[yellow]사유: {result.error}[/yellow]")
+
+        raise typer.Exit(exit_code)
+
     except RuntimeError as e:
         if "already running" in str(e):
             console.print("[red]이미 실행 중인 작업이 있습니다.[/red]")
             console.print("[dim]--force 옵션으로 강제 실행하거나 기존 작업 완료를 기다리세요.[/dim]")
+            raise typer.Exit(2)
         else:
             console.print(f"[red]실행 실패: {e}[/red]")
-        raise typer.Exit(1)
+            raise typer.Exit(1)
     except Exception as e:
         console.print(f"[red]실행 중 오류: {e}[/red]")
         raise typer.Exit(1)

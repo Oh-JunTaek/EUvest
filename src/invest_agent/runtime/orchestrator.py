@@ -69,10 +69,12 @@ class Orchestrator:
         db_path: str,
         settings: Settings | None = None,
         broker: BrokerProtocol | None = None,
+        initial_cash: Decimal | None = None,
     ):
         self.db_path = db_path
         self.settings = settings or get_settings()
         self.broker = broker
+        self._initial_cash = initial_cash
 
         ensure_db(self.db_path)
         self.run_repo = AgentRunRepository(self.db_path)
@@ -91,7 +93,8 @@ class Orchestrator:
         self.risk_gate = create_risk_gate_for_mode(self.settings.execution.mode)
 
         if self.broker is None:
-            self.broker = MockBroker(initial_cash=Decimal("100000000"), db_path=self.db_path)
+            initial = self._initial_cash or Decimal("100000")  # 기본 100,000 KRW
+            self.broker = MockBroker(initial_cash=initial, db_path=self.db_path)
     async def run_once(
         self,
         run_id: UUID | None = None,
@@ -761,5 +764,5 @@ Previous decisions are for reference only and do not imply commitment. Changing 
             completed_at=completed_at,
         )
 
-def create_orchestrator(db_path: str, settings=None) -> Orchestrator:
-    return Orchestrator(db_path, settings)
+def create_orchestrator(db_path: str, settings=None, initial_cash: Decimal | None = None) -> Orchestrator:
+    return Orchestrator(db_path, settings, initial_cash=initial_cash)

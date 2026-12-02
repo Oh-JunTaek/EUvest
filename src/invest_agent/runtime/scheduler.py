@@ -65,21 +65,35 @@ class Scheduler:
                 pass
 
     async def _run_loop(self) -> None:
-        """메인 실행 루프."""
+        """메인 실행 루프 - 동기 락과 비동기 호환."""
         while self._running:
             try:
-                # 락 획득 시도 (논블로킹)
-                async with self.lock.hold(f"scheduler-{datetime.now(UTC).timestamp()}", timeout_seconds=0):
-                    await self.task_func()
-            except RuntimeError:
-                # 이미 다른 실행 중 - SKIP 정책에 따라 건너뜀
-                pass
+                # 동기 락을 비동기 방식으로 사용
+                acquired = await self._acquire_lock_async()
+                if acquired:
+                    try:
+                        await self.task_func()
+                    finally:
+                        await self._release_lock_async()
+                else:
+                    # 이미 다른 실행 중 - SKIP 정책에 따라 건너뜀
+                    pass
             except Exception as e:
                 # 작업 실패 로깅 (실제로는 logging 모듈 사용 권장)
                 print(f"[Scheduler] Task failed: {e}", file=sys.stderr)
 
             # 다음 실행까지 대기
             await asyncio.sleep(self.interval_minutes * 60)
+
+    async def _acquire_lock_async(self) -> bool:
+        """비동기 환경에서 동기 락 획득."""
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.lock.acquire, f"scheduler-{datetime.now(UTC).timestamp()}", 0)
+
+    async def _release_lock_async(self) -> None:
+        """비동기 환경에서 동기 락 해제."""
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, self.lock.release)
 
 
 async def run_scheduled_task(
@@ -90,6 +104,7 @@ async def run_scheduled_task(
     """스케줄러용 단일 실행 진입점.
 
     Windows 작업 스케줄러에서 호출할 수 있는 비동기 함수.
+    force=False로 실행하며, 스케줄러 레벨에서 중복 방지를 처리.
     """
     from invest_agent.runtime.orchestrator import create_orchestrator
     from invest_agent.settings import get_settings, load_settings
@@ -99,8 +114,8 @@ async def run_scheduled_task(
     settings = load_settings(settings_path) if settings_path else get_settings()
     orchestrator = create_orchestrator(db_path, settings)
 
-    # 스케줄러 실행은 force=True로 중복 방지 잠금 무시 (락은 스케줄러 레벨에서 처리)
-    await orchestrator.run_once(asset_filter=asset_filter, force=True)
+    # 스케줄러 실행은 force=False로 실행 (스케줄러 레벨에서 중복 방지 처리)
+    await orchestrator.run_once(asset_filter=asset_filter, force=False)
 
 
 def install_windows_task(
@@ -128,12 +143,11 @@ def install_windows_task(
     Returns:
         성공 여부
     """
-    # 인수 구성
+    # 인수 구성 (--force 제거, 스케줄러 레벨에서 중복 방지)
     args = [
         "run",
         "once",
         "--db", db_path,
-        "--force",
     ]
     if settings_path:
         args.extend(["--config", settings_path])
@@ -152,7 +166,6 @@ def install_windows_task(
         "/MO", str(interval_minutes),
         "/ST", start_time,
         "/F",  # 기존 작업 덮어쓰기
-        "/RL", "HIGHEST",  # 최고 권한 (필요시)
     ]
 
     try:

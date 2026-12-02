@@ -179,12 +179,13 @@ def test_format_daily_report_markdown(setup_db):
 def test_format_daily_report_markdown_with_runs(setup_db):
     """실행 기록이 있는 리포트 Markdown 포맷팅."""
     run_repo = AgentRunRepository(setup_db)
-    target_date = datetime.now(UTC)
+    # Use a fixed date well within the day to avoid date boundary issues
+    target_date = datetime(2026, 11, 14, 12, 0, 0, tzinfo=UTC)
 
     run = AgentRun(
         id=uuid4(),
-        started_at=target_date - timedelta(hours=1),
-        completed_at=target_date,
+        started_at=target_date - timedelta(hours=2),
+        completed_at=target_date - timedelta(hours=1),
         status=RunStatus.COMPLETED,
         execution_mode='OFFLINE_SIM',
         thesis_ids=[uuid4()],

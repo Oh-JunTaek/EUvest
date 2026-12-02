@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
-from invest_agent.evaluation import (
+from invest_agent.decision_eval import (
     evaluate_decisions,
 )
 

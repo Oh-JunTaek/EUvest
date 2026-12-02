@@ -14,12 +14,12 @@ from pathlib import Path
 from invest_agent.benchmark import (
     compare_with_benchmarks,
 )
-from invest_agent.domain.models import DecisionOutcome, OrderSide, RunStatus
-from invest_agent.evaluation import (
+from invest_agent.decision_eval import (
     DecisionEvaluation,
     EvaluationStatus,
     evaluate_decision,
 )
+from invest_agent.domain.models import DecisionOutcome, OrderSide, RunStatus
 from invest_agent.performance import (
     analyze_portfolio_performance,
 )

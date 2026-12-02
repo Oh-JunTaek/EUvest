@@ -7,15 +7,15 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+from invest_agent.decision_eval import (
+    EvaluationStatus,
+    evaluate_decision,
+)
 from invest_agent.domain.models import (
     Decision,
     DecisionOutcome,
     OrderSide,
     Thesis,
-)
-from invest_agent.evaluation import (
-    EvaluationStatus,
-    evaluate_decision,
 )
 from invest_agent.market.market_data import OHLCV, Market
 from invest_agent.storage.repositories import (

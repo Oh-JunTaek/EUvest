@@ -111,7 +111,7 @@ def decisions_evaluate(
         raise typer.Exit(1)
 
     try:
-        from invest_agent.evaluation import evaluate_decisions
+        from invest_agent.decision_eval import evaluate_decisions
 
         as_of_dt = None
         if as_of:

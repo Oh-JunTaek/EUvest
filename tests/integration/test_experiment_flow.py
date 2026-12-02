@@ -11,6 +11,7 @@ import pytest
 
 from invest_agent.agent.context_builder import ContextBuilder
 from invest_agent.broker.mock_broker import MockBroker
+from invest_agent.decision_eval import evaluate_decisions
 from invest_agent.domain.enums import Market
 from invest_agent.domain.models import (
     AgentRun,
@@ -19,7 +20,6 @@ from invest_agent.domain.models import (
     RunStatus,
     Thesis,
 )
-from invest_agent.evaluation import evaluate_decisions
 from invest_agent.execution.risk_gate import RiskGate
 from invest_agent.leaderboard import build_leaderboard
 from invest_agent.market.market_data import OHLCV

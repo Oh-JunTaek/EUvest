@@ -471,6 +471,165 @@ class TestExperimentFlow:
         assert markdown is not None
         assert len(markdown) > 0
 
+
+
+    @pytest.mark.asyncio
+    async def test_ai_failure_blocks_orders_and_preserves_balance(self):
+        """AI 공급자 실패 시 주문 생성 차단, 잔고 보존, 실패 사유 기록 검증.
+
+        - AI 공급자 연결 실패 시 주문 생성되지 않음
+        - 현금 잔고 및 보유 수량 변경 없음
+        - 실패 사유가 의사결정 기록에 저장됨
+        - 결정 결과는 NO_TRADE
+        """
+        asset_id = "KRX:005930"
+        _seed_ohlcv_data(self.db_path, asset_id, "test", TEST_DATES)
+
+        self._create_thesis_and_snapshot(asset_id)
+        self._create_initial_snapshot()
+
+        # AI 공급자가 항상 실패하도록 설정 (FakeProvider가 예외 발생)
+        orchestrator = self._make_orchestrator()
+
+        # fallback 비활성화하여 AI 예외 시 NO_TRADE 결정 저장되도록 설정
+        orchestrator.settings.ai.fallback_enabled = False
+        orchestrator.router._fallback_enabled = False
+
+        # 라우터의 기본 공급자를 FAKE로 설정하고, 실패하도록 설정
+        from invest_agent.ai.fake_provider import FakeProvider
+        from invest_agent.ai.protocol import get_registry
+
+        registry = get_registry()
+        fake = FakeProvider()
+        fake.set_default_response(Exception("AI provider connection failed"))
+        registry.register(fake)
+
+        orchestrator.router._primary_provider_type = LLMProvider.FAKE
+        orchestrator.router._initialized = True
+
+        # 초기 잔고 기록
+        initial_balance = orchestrator.broker.get_balance()
+        initial_cash = initial_balance.available_cash
+        initial_positions = orchestrator.broker.get_positions()
+
+        # 실행
+        result = await orchestrator.run_once(asset_filter=[asset_id])
+
+        # 검증: 실행 완료 상태 - fallback 비활성화 시 AI 예외는 NO_TRADE로 처리됨
+        assert result.status == RunStatus.COMPLETED
+        # 검증: 주문 생성 없음
+        assert result.orders_created == 0
+        assert result.orders_filled == 0
+        # 검증: 결정 결과 NO_TRADE
+        assert result.decision_outcome == DecisionOutcome.NO_TRADE
+
+        # 잔고 불변 확인
+        final_balance = orchestrator.broker.get_balance()
+        assert final_balance.available_cash == initial_cash, "AI 실패 후 현금 잔고 변경됨"
+
+        # 보유 수량 불변 확인
+        final_positions = orchestrator.broker.get_positions()
+        assert len(final_positions) == len(initial_positions), "AI 실패 후 보유 종목 수 변경됨"
+        for pos in initial_positions:
+            matching = [p for p in final_positions if p.asset_id == pos.asset_id]
+            assert matching, f"보유 종목 {pos.asset_id} 사라짐"
+            assert matching[0].quantity == pos.quantity, f"보유 종목 {pos.asset_id} 수량 변경됨"
+
+        # 의사결정 기록에 실패 사유 저장 확인
+        from invest_agent.storage.repositories import DecisionRepository
+        decision_repo = DecisionRepository(self.db_path)
+        decisions = decision_repo.get_by_run(result.run_id)
+        assert len(decisions) == 1
+        decision = decisions[0]
+        assert decision.outcome == DecisionOutcome.NO_TRADE
+        assert "AI provider" in decision.rationale or "connection failed" in decision.rationale.lower(),             f"실패 사유 미기록: {decision.rationale}"
+
+    @pytest.mark.asyncio
+    async def test_invalid_ai_response_blocks_orders(self):
+        """잘못된 AI 응답(JSON 파싱 실패, 필수 필드 누락 등) 시 주문 차단 검증."""
+        asset_id = "KRX:005930"
+        _seed_ohlcv_data(self.db_path, asset_id, "test", TEST_DATES)
+
+        self._create_thesis_and_snapshot(asset_id)
+        self._create_initial_snapshot()
+
+        orchestrator = self._make_orchestrator()
+
+        # AI가 잘못된 JSON 반환하도록 설정
+        from invest_agent.ai.fake_provider import FakeProvider
+        from invest_agent.ai.protocol import get_registry
+
+        registry = get_registry()
+        fake = FakeProvider()
+        fake.set_default_response({"invalid": "response"})  # 필수 필드 누락
+        registry.register(fake)
+
+        orchestrator.router._primary_provider_type = LLMProvider.FAKE
+        orchestrator.router._initialized = True
+
+        initial_cash = orchestrator.broker.get_balance().available_cash
+
+        result = await orchestrator.run_once(asset_filter=[asset_id])
+
+        assert result.status == RunStatus.COMPLETED
+        assert result.orders_created == 0
+        assert result.orders_filled == 0
+        assert result.decision_outcome == DecisionOutcome.NO_TRADE
+
+        final_cash = orchestrator.broker.get_balance().available_cash
+        assert final_cash == initial_cash
+
+        # 의사결정 기록 확인
+        from invest_agent.storage.repositories import DecisionRepository
+        decision_repo = DecisionRepository(self.db_path)
+        decisions = decision_repo.get_by_run(result.run_id)
+        assert len(decisions) == 1
+        assert decisions[0].outcome == DecisionOutcome.NO_TRADE
+
+
+
+
+    @pytest.mark.asyncio
+    async def test_wrong_direction_blocks_orders(self):
+        """잘못된 투자 방향(SELL인데 보유 없음, BUY인데 현금 부족 등) 시 주문 차단 검증."""
+        asset_id = "KRX:005930"
+        _seed_ohlcv_data(self.db_path, asset_id, "test", TEST_DATES)
+
+        self._create_thesis_and_snapshot(asset_id)
+        self._create_initial_snapshot()
+
+        orchestrator = self._make_orchestrator()
+
+        # AI가 매도 권장하지만 보유 없음
+        from invest_agent.ai.fake_provider import FakeProvider
+        from invest_agent.ai.protocol import get_registry
+
+        registry = get_registry()
+        fake = FakeProvider()
+        fake.set_default_response({
+            "outcome": "TRADE",
+            "side": "SELL",
+            "target_weight_bps": 1000,
+            "rationale": "Test sell without position"
+        })
+        registry.register(fake)
+
+        orchestrator.router._primary_provider_type = LLMProvider.FAKE
+        orchestrator.router._initialized = True
+
+        initial_cash = orchestrator.broker.get_balance().available_cash
+
+        result = await orchestrator.run_once(asset_filter=[asset_id])
+
+        # 리스크 게이트에서 차단되어야 함
+        assert result.status == RunStatus.COMPLETED
+        assert result.orders_created == 0
+        assert result.orders_filled == 0
+
+        final_cash = orchestrator.broker.get_balance().available_cash
+        assert final_cash == initial_cash
+
+
 # 추가 헬퍼: 동기 실행을 위한 래퍼
 def run_async(coro):
     """비동기 함수를 동기적으로 실행."""

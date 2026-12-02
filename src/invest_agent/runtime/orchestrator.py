@@ -70,6 +70,7 @@ class Orchestrator:
         settings: Settings | None = None,
         broker: BrokerProtocol | None = None,
         initial_cash: Decimal | None = None,
+        lock: ExecutionLock | None = None,
     ):
         self.db_path = db_path
         self.settings = settings or get_settings()
@@ -87,7 +88,7 @@ class Orchestrator:
         self.order_engine = create_order_engine()
         # 라우터는 설정의 fallback_enabled를 따름
         self.router = ProviderRouter(fallback_enabled=self.settings.ai.fallback_enabled)
-        self.lock = ExecutionLock(self.db_path)
+        self.lock = lock or ExecutionLock(self.db_path)
         self.status_tracker = RunStatusTracker(self.db_path)
 
         self.risk_gate = create_risk_gate_for_mode(self.settings.execution.mode)
@@ -764,5 +765,5 @@ Previous decisions are for reference only and do not imply commitment. Changing 
             completed_at=completed_at,
         )
 
-def create_orchestrator(db_path: str, settings=None, initial_cash: Decimal | None = None) -> Orchestrator:
-    return Orchestrator(db_path, settings, initial_cash=initial_cash)
+def create_orchestrator(db_path: str, settings=None, initial_cash: Decimal | None = None, lock: ExecutionLock | None = None) -> Orchestrator:
+    return Orchestrator(db_path, settings, initial_cash=initial_cash, lock=lock)

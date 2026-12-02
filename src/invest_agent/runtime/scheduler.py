@@ -37,7 +37,7 @@ class Scheduler:
         self,
         db_path: str,
         interval_minutes: int,
-        task_func: Callable[[], asyncio.coroutines.coroutine],
+        task_func: Callable[[ExecutionLock], asyncio.coroutines.coroutine],
         lock: ExecutionLock | None = None,
     ):
         self.db_path = db_path
@@ -72,7 +72,7 @@ class Scheduler:
                 acquired = await self._acquire_lock_async()
                 if acquired:
                     try:
-                        await self.task_func()
+                        await self.task_func(self.lock)
                     finally:
                         await self._release_lock_async()
                 else:
@@ -100,6 +100,7 @@ async def run_scheduled_task(
     db_path: str,
     settings_path: str | None = None,
     asset_filter: list[str] | None = None,
+    lock: ExecutionLock | None = None,
 ) -> None:
     """스케줄러용 단일 실행 진입점.
 
@@ -112,7 +113,7 @@ async def run_scheduled_task(
     ensure_db(db_path)
 
     settings = load_settings(settings_path) if settings_path else get_settings()
-    orchestrator = create_orchestrator(db_path, settings)
+    orchestrator = create_orchestrator(db_path, settings, lock=lock)
 
     # 스케줄러 실행은 force=False로 실행 (스케줄러 레벨에서 중복 방지 처리)
     await orchestrator.run_once(asset_filter=asset_filter, force=False)

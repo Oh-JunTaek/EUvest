@@ -57,7 +57,7 @@ def compute_buy_and_hold(
         raise ValueError(f"시작일 가격이 0 이하: {asset_id}")
 
     buy_cost_per_share = start_price * (Decimal("1") + fee_rate)
-    shares = (initial_cash / buy_cost_per_share).quantize(Decimal("1"))
+    shares = (initial_cash / buy_cost_per_share).quantize(Decimal("1"), rounding="ROUND_DOWN")
     if shares <= 0:
         raise ValueError("초기 자금으로 1주도 매수 불가")
 
@@ -160,13 +160,13 @@ def compute_periodic_buy(
             continue
 
         buy_cost = price * (Decimal("1") + fee_rate)
-        shares = (per_buy_cash / buy_cost).quantize(Decimal("1"))
+        shares = (per_buy_cash / buy_cost).quantize(Decimal("1"), rounding="ROUND_DOWN")
         if shares <= 0:
             continue
 
         cost = shares * buy_cost
         if cost > cash_remaining:
-            shares = (cash_remaining / buy_cost).quantize(Decimal("1"))
+            shares = (cash_remaining / buy_cost).quantize(Decimal("1"), rounding="ROUND_DOWN")
             cost = shares * buy_cost
 
         total_shares += shares
@@ -199,7 +199,7 @@ def compute_periodic_buy(
         if buy_idx < len(buy_dates) and date_str == buy_dates[buy_idx]:
             price = ohlcv.close
             buy_cost = price * (Decimal("1") + fee_rate)
-            shares = (per_buy_cash / buy_cost).quantize(Decimal("1"))
+            shares = (per_buy_cash / buy_cost).quantize(Decimal("1"), rounding="ROUND_DOWN")
             if shares > 0:
                 cost = shares * buy_cost
                 if cost <= current_cash:

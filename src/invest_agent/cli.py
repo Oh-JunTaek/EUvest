@@ -129,6 +129,8 @@ def decisions_evaluate(
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]의사결정 평가 중 오류: {e}[/red]")
         raise typer.Exit(1)
@@ -397,6 +399,8 @@ def leaderboard_show(
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]리더보드 생성 중 오류: {e}[/red]")
         raise typer.Exit(1)
@@ -481,6 +485,8 @@ def report_summary(
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]리포트 생성 중 오류: {e}[/red]")
         raise typer.Exit(1)
@@ -517,6 +523,8 @@ def report_daily(
     try:
         report = generate_daily_report(db_path=db_path, target_date=target_date)
         report_md = format_daily_report_markdown(report)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]리포트 생성 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -630,6 +638,8 @@ def run_once(
                 raise ValueError
             # MockBroker 초기 자본 설정은 Orchestrator 생성 시 반영
             console.print(f"[cyan]초기 가상 자본 설정: {cash_amount:,.0f} KRW[/cyan]")
+        except typer.Exit:
+            raise
         except Exception:
             console.print(f"[red]잘못된 초기 자본 값: {initial_cash}[/red]")
             raise typer.Exit(1)
@@ -690,6 +700,8 @@ def run_once(
         else:
             console.print(f"[red]실행 실패: {e}[/red]")
             raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]실행 중 오류: {e}[/red]")
         raise typer.Exit(1)
@@ -875,6 +887,8 @@ def market_fetch(
             provider=provider,
         )
         console.print(f"[green]수집 완료: {count}건 저장[/green]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]수집 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -982,6 +996,8 @@ def market_refresh(
     try:
         count = refresh_recent_ohlcv(db_path=db_path, days=days, provider=provider)
         console.print(f"[green]갱신 완료: {count}건 추가/수정[/green]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]갱신 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -1024,6 +1040,8 @@ def db_migrate(
     try:
         migrate(db_path, target)
         console.print(f"[green]마이그레이션 완료: v{current} -> v{target}[/green]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]마이그레이션 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -1072,6 +1090,8 @@ def portfolio_show(
 
     try:
         valuation = get_portfolio_valuation(db_path=db_path, fx_rate_usd_krw=Decimal(str(fx_rate)))
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]평가 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -1146,6 +1166,8 @@ def portfolio_snapshot(
         console.print(f"[green]스냅샷 저장 완료: 총 {valuation.total_equity:,.0f} KRW[/green]")
         if not complete:
             console.print("[yellow]주의: 불완전 평가로 저장되었습니다.[/yellow]")
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]스냅샷 저장 실패: {e}[/red]")
         raise typer.Exit(1)
@@ -1295,6 +1317,8 @@ def portfolio_deposit(
         conn.rollback()
         console.print(f"[red]입금 기록 실패: {e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     finally:
         conn.close()
 
@@ -1366,6 +1390,8 @@ def portfolio_withdraw(
         conn.rollback()
         console.print(f"[red]출금 기록 실패: {e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     finally:
         conn.close()
 
@@ -1440,6 +1466,8 @@ def portfolio_performance(
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]성과 분석 중 오류: {e}[/red]")
         raise typer.Exit(1)
@@ -1482,6 +1510,8 @@ def portfolio_benchmark(
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]벤치마크 비교 중 오류: {e}[/red]")
         raise typer.Exit(1)

@@ -55,6 +55,7 @@ addopts = "-q --tb=short"
 asyncio_mode = "auto"
 markers = [
     "integration_network: marks tests that require network access (run with pytest -m integration_network)",
+    "real_ollama: marks tests that require a running local Ollama server with qwen3.5:9b model (run with pytest -m real_ollama)",
 ]
 
 [tool.ruff]

@@ -329,7 +329,7 @@ class DecisionRepository:
             target_weight_bps=row["target_weight_bps"],
             current_weight_bps=row["current_weight_bps"],
             rationale=row["rationale"],
-            evidence_ids=[UUID(eid) for eid in json.loads(row["evidence_ids"])] if row["evidence_ids"] else [],
+            evidence_ids=json.loads(row["evidence_ids"]) if row["evidence_ids"] else [],
             model_provider=row["model_provider"],
             model_name=row["model_name"],
             execution_mode=row["execution_mode"],

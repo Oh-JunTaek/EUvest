@@ -86,7 +86,7 @@ class Decision:
     target_weight_bps: int | None = None
     current_weight_bps: int | None = None
     rationale: str = ""
-    evidence_ids: list[UUID] = field(default_factory=list)
+    evidence_ids: list[str] = field(default_factory=list)
     model_provider: str = ""
     model_name: str = ""
     execution_mode: str = ""
